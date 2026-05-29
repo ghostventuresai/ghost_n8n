@@ -10,7 +10,6 @@ import {
 	type InstanceAiGatewayCapabilities,
 	type McpToolCallResult,
 	type ToolCategory,
-	type TaskList,
 } from '@n8n/api-types';
 import type { Message, Workspace } from '@n8n/agents';
 import { Logger } from '@n8n/backend-common';
@@ -49,6 +48,7 @@ import {
 	PlannedTaskCoordinator,
 	PlannedTaskStorage,
 	TerminalOutcomeStorage,
+	isWorkflowVerificationObligationUnsettled,
 	applyPlannedTaskPermissions,
 	PLANNED_TASK_PERMISSION_OVERRIDES,
 	releaseTraceClient,
@@ -81,6 +81,10 @@ import {
 	type TerminalOutcome,
 	type TerminalResponseDecision,
 	type TerminalResponseStatus,
+	type WorkflowBuildOutcome,
+	type WorkflowLoopWorkItemRecord,
+	type WorkflowTaskService,
+	type WorkflowVerificationObligation,
 	type WorkSummary,
 	WorkflowTaskCoordinator,
 	WorkflowLoopStorage,
@@ -116,6 +120,10 @@ import {
 	buildInstanceAiRunTraceMetadata,
 	type InstanceAiRunTraceMetadataOptions,
 } from './run-trace-metadata';
+import {
+	WorkflowVerificationTaskProjector,
+	parseWorkflowBuildOutcome,
+} from './workflow-verification-task-projector';
 
 function getErrorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
@@ -421,8 +429,11 @@ interface MessageTraceFinalization {
 type OrchestratorResumeReason =
 	| 'approval'
 	| 'background_task_completed'
+	| 'workflow_verification'
+	| 'workflow_setup'
 	| 'planned_checkpoint'
-	| 'replan';
+	| 'replan'
+	| 'synthesize';
 
 /** Collapse the frontend's typed confirmation union into the flat payload
  *  consumed by native tool resume schemas and sub-agent HITL. Only the fields
@@ -550,6 +561,8 @@ export class InstanceAiService {
 
 	private readonly logger: Logger;
 
+	private readonly taskProjector: WorkflowVerificationTaskProjector;
+
 	private checkpointPruneTimer: NodeJS.Timeout | undefined;
 
 	private checkpointPruningStopped = true;
@@ -579,6 +592,11 @@ export class InstanceAiService {
 		private readonly eventService: EventService,
 	) {
 		this.logger = logger.scoped('instance-ai');
+		this.taskProjector = new WorkflowVerificationTaskProjector(
+			this.agentMemory,
+			this.eventBus,
+			this.logger,
+		);
 		this.instanceAiConfig = globalConfig.instanceAi;
 		const livenessPolicyConfig = createInstanceAiLivenessPolicyConfig({
 			confirmationTimeoutMs: this.instanceAiConfig.confirmationTimeout,
@@ -2014,21 +2032,65 @@ export class InstanceAiService {
 		});
 	}
 
-	private projectPlannedTaskList(graph: PlannedTaskGraph): TaskList {
+	private createWorkflowTaskServiceWithUiSync(
+		threadId: string,
+		runId: string,
+		workflowTasks: WorkflowTaskCoordinator,
+	): WorkflowTaskService {
+		const sync = async () => await this.taskProjector.syncFromWorkflowLoop(threadId, runId);
+
 		return {
-			tasks: graph.tasks.map((task) => ({
-				id: task.id,
-				description: task.title,
-				status:
-					task.status === 'planned'
-						? 'todo'
-						: task.status === 'running'
-							? 'in_progress'
-							: task.status === 'succeeded'
-								? 'done'
-								: task.status,
-			})),
+			reportBuildOutcome: async (outcome) => {
+				const action = await workflowTasks.reportBuildOutcome(outcome);
+				await sync();
+				return action;
+			},
+			reportVerificationVerdict: async (verdict) => {
+				const action = await workflowTasks.reportVerificationVerdict(verdict);
+				await sync();
+				return action;
+			},
+			updateBuildOutcome: async (workItemId, update) => {
+				await workflowTasks.updateBuildOutcome(workItemId, update);
+				await sync();
+			},
+			getBuildOutcome: async (workItemId) => await workflowTasks.getBuildOutcome(workItemId),
+			getWorkflowLoopState: async (workItemId) =>
+				await workflowTasks.getWorkflowLoopState(workItemId),
 		};
+	}
+
+	private trackWorkflowVerificationObligation(
+		obligation: WorkflowVerificationObligation,
+		event: string,
+		extra: Record<string, string | number | boolean | undefined> = {},
+	): void {
+		try {
+			this.telemetry?.track('instance_ai_workflow_verification_obligation', {
+				event,
+				thread_id: obligation.threadId,
+				run_id: obligation.runId,
+				task_id: obligation.taskId,
+				planned_task_id: obligation.plannedTaskId,
+				work_item_id: obligation.workItemId,
+				workflow_id: obligation.workflowId,
+				source: obligation.source,
+				policy: obligation.policy,
+				status: obligation.status,
+				readiness_status: obligation.readiness?.status,
+				setup_status: obligation.setupRequirement?.status,
+				has_evidence: obligation.evidence?.attempted === true,
+				evidence_success: obligation.evidence?.success,
+				blocking_reason: obligation.blockingReason,
+				...extra,
+			});
+		} catch (error) {
+			this.logger.warn('Failed to track workflow verification obligation telemetry', {
+				threadId: obligation.threadId,
+				workItemId: obligation.workItemId,
+				error: getErrorMessage(error),
+			});
+		}
 	}
 
 	private buildPlannedTaskFollowUpMessage(
@@ -2078,6 +2140,53 @@ export class InstanceAiService {
 		}
 
 		return `<planned-task-follow-up type="${type}">\n${JSON.stringify(payload, null, 2)}\n</planned-task-follow-up>\n\n${AUTO_FOLLOW_UP_MESSAGE}`;
+	}
+
+	private buildWorkflowVerificationFollowUpMessage(input: {
+		obligation: WorkflowVerificationObligation;
+		outcome?: WorkflowBuildOutcome;
+		sourceTask?: Pick<
+			ManagedBackgroundTask,
+			'taskId' | 'role' | 'status' | 'result' | 'error' | 'plannedTaskId' | 'workItemId'
+		>;
+	}): string {
+		const payload = {
+			obligation: input.obligation,
+			outcome: input.outcome,
+			sourceTask: input.sourceTask,
+		};
+
+		return `<workflow-verification-follow-up>\n${JSON.stringify(payload, null, 2)}\n</workflow-verification-follow-up>\n\n${AUTO_FOLLOW_UP_MESSAGE}`;
+	}
+
+	private async findUnsettledPlannedWorkflowVerification(
+		threadId: string,
+		graph: PlannedTaskGraph,
+	): Promise<
+		| {
+				obligation: WorkflowVerificationObligation;
+				outcome?: WorkflowBuildOutcome;
+				task: PlannedTaskRecord;
+		  }
+		| undefined
+	> {
+		for (const task of graph.tasks) {
+			if (task.kind !== 'build-workflow' || task.status !== 'succeeded') continue;
+
+			const outcome = parseWorkflowBuildOutcome(task.outcome);
+			const workItemId = outcome?.workItemId;
+			if (!workItemId) continue;
+
+			const obligation = await this.taskProjector.getObligation(threadId, workItemId, {
+				source: 'planned',
+				plannedTaskId: task.id,
+			});
+			if (!obligation || !isWorkflowVerificationObligationUnsettled(obligation)) continue;
+
+			return { obligation, outcome, task };
+		}
+
+		return undefined;
 	}
 
 	private async createPlannedTaskState() {
@@ -2456,7 +2565,7 @@ export class InstanceAiService {
 
 	private async syncPlannedTasksToUi(threadId: string, graph: PlannedTaskGraph): Promise<void> {
 		const { taskStorage } = await this.createPlannedTaskState();
-		const tasks = this.projectPlannedTaskList(graph);
+		const tasks = await this.taskProjector.projectPlannedTaskList(threadId, graph);
 		await taskStorage.save(threadId, tasks);
 		this.eventBus.publish(threadId, {
 			type: 'tasks-update',
@@ -2594,7 +2703,11 @@ export class InstanceAiService {
 		const iterationLog = this.dbIterationLogStorage;
 		const snapshotStorage = this.dbSnapshotStorage;
 		const workflowLoopStorage = new WorkflowLoopStorage(memory);
-		const workflowTasks = new WorkflowTaskCoordinator(threadId, workflowLoopStorage);
+		const workflowTasks = this.createWorkflowTaskServiceWithUiSync(
+			threadId,
+			runId,
+			new WorkflowTaskCoordinator(threadId, workflowLoopStorage),
+		);
 		const plannedTaskStorage = new PlannedTaskStorage(memory);
 		const plannedTaskService = new PlannedTaskCoordinator(plannedTaskStorage);
 
@@ -2852,6 +2965,147 @@ export class InstanceAiService {
 		await this.schedulePlannedTasks(user, task.threadId);
 	}
 
+	private async maybeStartWorkflowVerificationFollowUp(
+		user: User,
+		task: ManagedBackgroundTask,
+	): Promise<boolean> {
+		if (task.role !== 'workflow-builder' || !task.workItemId) return false;
+
+		const obligation = await this.taskProjector.getObligation(task.threadId, task.workItemId, {
+			source: task.plannedTaskId ? 'planned' : 'direct',
+			plannedTaskId: task.plannedTaskId,
+		});
+		if (!obligation) return false;
+		this.trackWorkflowVerificationObligation(obligation, 'background_task_settled');
+
+		// Only run a verification follow-up when there is something to verify.
+		// Setup (mocked credentials, unresolved placeholders) is handled separately
+		// and deterministically by `maybeStartWorkflowSetupFollowUp`.
+		if (obligation.status !== 'ready_to_verify' && obligation.status !== 'verifying') {
+			return false;
+		}
+
+		const outcome = parseWorkflowBuildOutcome(task.outcome);
+		const startedRunId = await this.startInternalFollowUpRun(
+			user,
+			task.threadId,
+			this.buildWorkflowVerificationFollowUpMessage({
+				obligation,
+				outcome,
+				sourceTask: {
+					taskId: task.taskId,
+					role: task.role,
+					status: task.status,
+					result: task.result,
+					error: task.error,
+					plannedTaskId: task.plannedTaskId,
+					workItemId: task.workItemId,
+				},
+			}),
+			task.messageGroupId,
+			false,
+			undefined,
+			'workflow_verification',
+		);
+
+		this.trackWorkflowVerificationObligation(obligation, 'follow_up_start_attempted', {
+			follow_up_started: startedRunId.length > 0,
+		});
+
+		return startedRunId.length > 0;
+	}
+
+	private buildWorkflowSetupFollowUpMessage(obligation: WorkflowVerificationObligation): string {
+		const payload = {
+			workflowId: obligation.workflowId,
+			workItemId: obligation.workItemId,
+			setupRequirement: obligation.setupRequirement,
+			verificationReadiness: obligation.readiness,
+		};
+		return `<workflow-setup-required>\n${JSON.stringify(payload, null, 2)}\n</workflow-setup-required>\n\n${AUTO_FOLLOW_UP_MESSAGE}`;
+	}
+
+	/** Work item ids owned by a planned-task graph; their setup is routed by the plan flow. */
+	private async getPlannedWorkItemIds(threadId: string): Promise<Set<string>> {
+		const ids = new Set<string>();
+		try {
+			const { plannedTaskService } = await this.createPlannedTaskState();
+			const graph = await plannedTaskService.getGraph(threadId);
+			for (const task of graph?.tasks ?? []) {
+				if (task.kind !== 'build-workflow') continue;
+				const workItemId = parseWorkflowBuildOutcome(task.outcome)?.workItemId;
+				if (workItemId) ids.add(workItemId);
+			}
+		} catch (error) {
+			this.logger.warn('Failed to resolve planned work item ids for setup routing', {
+				threadId,
+				error: getErrorMessage(error),
+			});
+		}
+		return ids;
+	}
+
+	/**
+	 * Deterministically route a settled direct build to setup when its saved
+	 * workflow still needs real credentials or values. Runs after verification so
+	 * setup does not depend on the orchestrator choosing to call it. The persisted
+	 * `setupRoutedAt` marker makes this fire at most once per build, so the
+	 * finalization re-entry that drives it cannot loop.
+	 */
+	private async maybeStartWorkflowSetupFollowUp(user: User, threadId: string): Promise<boolean> {
+		const records = await this.listWorkflowLoopRecords(threadId);
+		if (records.length === 0) return false;
+
+		const plannedWorkItemIds = await this.getPlannedWorkItemIds(threadId);
+
+		for (const record of records) {
+			if (record.state.setupRoutedAt) continue;
+			if (plannedWorkItemIds.has(record.state.workItemId)) continue;
+
+			const obligation = this.taskProjector.obligationFromRecord(threadId, record, {
+				source: 'direct',
+			});
+			const verificationConcluded =
+				obligation.status === 'verified' || obligation.status === 'needs_setup';
+			if (!verificationConcluded) continue;
+			if (obligation.setupRequirement?.status !== 'required' || !obligation.workflowId) continue;
+
+			const startedRunId = await this.startInternalFollowUpRun(
+				user,
+				threadId,
+				this.buildWorkflowSetupFollowUpMessage(obligation),
+				this.runState.getMessageGroupId(threadId),
+				false,
+				undefined,
+				'workflow_setup',
+			);
+			if (startedRunId.length === 0) return false;
+
+			// Mark routed only after a successful start so a failed start retries later.
+			await this.markWorkItemSetupRouted(threadId, record);
+			this.trackWorkflowVerificationObligation(obligation, 'setup_follow_up_started');
+			return true;
+		}
+
+		return false;
+	}
+
+	private async listWorkflowLoopRecords(threadId: string): Promise<WorkflowLoopWorkItemRecord[]> {
+		return await new WorkflowLoopStorage(this.agentMemory).listWorkItems(threadId);
+	}
+
+	private async markWorkItemSetupRouted(
+		threadId: string,
+		record: WorkflowLoopWorkItemRecord,
+	): Promise<void> {
+		await new WorkflowLoopStorage(this.agentMemory).saveWorkItem(
+			threadId,
+			{ ...record.state, setupRoutedAt: new Date().toISOString() },
+			record.attempts,
+			record.lastBuildOutcome,
+		);
+	}
+
 	private async startInternalFollowUpRun(
 		user: User,
 		threadId: string,
@@ -2859,6 +3113,7 @@ export class InstanceAiService {
 		messageGroupId?: string,
 		isReplanFollowUp: boolean = false,
 		checkpoint?: { isCheckpointFollowUp: true; checkpointTaskId: string },
+		resumeReasonOverride?: OrchestratorResumeReason,
 	): Promise<string> {
 		if (this.runState.hasLiveRun(threadId)) {
 			this.logger.warn('Skipping internal follow-up: active run exists', { threadId });
@@ -2876,11 +3131,13 @@ export class InstanceAiService {
 		// runs (checkpoint / replan / synthesize) used to drop this context, which made
 		// the planner emit "instance default timezone" for user-local schedules.
 		const timeZone = this.runState.getTimeZone(threadId) ?? this.defaultTimeZone;
-		const resumeReason: OrchestratorResumeReason = checkpoint
-			? 'planned_checkpoint'
-			: isReplanFollowUp
-				? 'replan'
-				: 'background_task_completed';
+		const resumeReason: OrchestratorResumeReason =
+			resumeReasonOverride ??
+			(checkpoint
+				? 'planned_checkpoint'
+				: isReplanFollowUp
+					? 'replan'
+					: 'background_task_completed');
 
 		void this.executeRun(
 			user,
@@ -2957,12 +3214,61 @@ export class InstanceAiService {
 		}
 
 		if (action.type === 'synthesize') {
+			const pendingVerification = await this.findUnsettledPlannedWorkflowVerification(
+				threadId,
+				action.graph,
+			);
+			if (pendingVerification) {
+				this.trackWorkflowVerificationObligation(
+					pendingVerification.obligation,
+					'planned_synthesize_blocked',
+				);
+				await plannedTaskService.revertToActive(threadId);
+				const graphAfterRevert = (await plannedTaskService.getGraph(threadId)) ?? action.graph;
+				await this.syncPlannedTasksToUi(threadId, graphAfterRevert);
+
+				const startedRunId = await this.startInternalFollowUpRun(
+					activeUser,
+					threadId,
+					this.buildWorkflowVerificationFollowUpMessage({
+						obligation: pendingVerification.obligation,
+						outcome: pendingVerification.outcome,
+						sourceTask: {
+							taskId: pendingVerification.task.backgroundTaskId ?? pendingVerification.task.id,
+							role: 'workflow-builder',
+							status: 'completed',
+							result: pendingVerification.task.result,
+							error: pendingVerification.task.error,
+							plannedTaskId: pendingVerification.task.id,
+							workItemId: pendingVerification.obligation.workItemId,
+						},
+					}),
+					action.graph.messageGroupId,
+					false,
+					undefined,
+					'workflow_verification',
+				);
+				this.trackWorkflowVerificationObligation(
+					pendingVerification.obligation,
+					'follow_up_start_attempted',
+					{
+						follow_up_started: startedRunId.length > 0,
+					},
+				);
+				// The graph was already reverted to `active` above so the verification
+				// follow-up can run; nothing more to roll back here.
+				return;
+			}
+
 			await this.syncPlannedTasksToUi(threadId, action.graph);
 			const startedRunId = await this.startInternalFollowUpRun(
 				activeUser,
 				threadId,
 				this.buildPlannedTaskFollowUpMessage('synthesize', action.graph),
 				action.graph.messageGroupId,
+				false,
+				undefined,
+				'synthesize',
 			);
 			// Same rollback as replan: tick() transitioned to `completed`, but if
 			// the synthesize follow-up didn't actually start, revert so the next
@@ -3627,6 +3933,8 @@ export class InstanceAiService {
 					await this.schedulePlannedTasks(user, threadId);
 				}
 				await this.drainPendingCheckpointReentries(user, threadId);
+				await this.taskProjector.syncFromWorkflowLoop(threadId, runId);
+				await this.maybeStartWorkflowSetupFollowUp(user, threadId);
 			}
 		}
 	}
@@ -4292,6 +4600,8 @@ export class InstanceAiService {
 					await this.schedulePlannedTasks(opts.user, opts.threadId);
 				}
 				await this.drainPendingCheckpointReentries(opts.user, opts.threadId);
+				await this.taskProjector.syncFromWorkflowLoop(opts.threadId, opts.runId);
+				await this.maybeStartWorkflowSetupFollowUp(opts.user, opts.threadId);
 			}
 		}
 	}
@@ -4387,6 +4697,8 @@ export class InstanceAiService {
 				// schedulePlannedTasks(); this covers direct build-workflow-with-agent calls.
 				if (task.plannedTaskId) return;
 
+				await this.taskProjector.syncFromBackgroundTask(task);
+
 				// Parent-tagged children (patch-builder etc. spawned inside a
 				// checkpoint follow-up) must NEVER emit a generic
 				// `<background-task-completed>` shell — the orchestrator would
@@ -4422,6 +4734,21 @@ export class InstanceAiService {
 
 					const user = this.runState.getThreadUser(opts.threadId);
 					if (user) {
+						const verificationFollowUpStarted = await this.maybeStartWorkflowVerificationFollowUp(
+							user,
+							task,
+						);
+						if (verificationFollowUpStarted) return;
+
+						// Builder already verified (or setup is needed without a verify step):
+						// route directly to setup so an unrunnable workflow is never presented
+						// as done.
+						const setupFollowUpStarted = await this.maybeStartWorkflowSetupFollowUp(
+							user,
+							task.threadId,
+						);
+						if (setupFollowUpStarted) return;
+
 						const payload = JSON.stringify(
 							{
 								role: opts.role,
@@ -4445,6 +4772,7 @@ export class InstanceAiService {
 		});
 
 		if (outcome.status === 'started') {
+			void this.taskProjector.syncFromBackgroundTask(outcome.task);
 			return { status: 'started', taskId: outcome.task.taskId, agentId: outcome.task.agentId };
 		}
 		if (outcome.status === 'duplicate') {
