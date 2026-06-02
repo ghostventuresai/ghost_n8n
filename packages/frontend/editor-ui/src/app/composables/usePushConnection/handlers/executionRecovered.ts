@@ -19,13 +19,13 @@ export async function executionRecovered(
 	options: { router: ReturnType<typeof useRouter>; workflowState: WorkflowState },
 ) {
 	const workflowsStore = useWorkflowsStore();
-	const workflowExecutionStateStore = useWorkflowExecutionStateStore(
+	const executionStateStore = useWorkflowExecutionStateStore(
 		createWorkflowDocumentId(workflowsStore.workflowId),
 	);
 	const uiStore = useUIStore();
 
 	// No workflow is actively running, therefore we ignore this event
-	if (typeof workflowExecutionStateStore.activeExecutionId === 'undefined') {
+	if (typeof executionStateStore.activeExecutionId === 'undefined') {
 		return;
 	}
 

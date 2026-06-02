@@ -18,7 +18,7 @@ export async function executionStarted({ data }: ExecutionStarted) {
 	const workflowDocumentStore = useWorkflowDocumentStore(
 		createWorkflowDocumentId(workflowsStore.workflowId),
 	);
-	const workflowExecutionStateStore = useWorkflowExecutionStateStore(
+	const executionStateStore = useWorkflowExecutionStateStore(
 		workflowDocumentStore.documentId,
 	);
 	const isIframe = window !== window.parent;
@@ -26,18 +26,18 @@ export async function executionStarted({ data }: ExecutionStarted) {
 	// In non-iframe context, undefined means "not tracking executions" → skip.
 	// In iframe context, executionFinished resets activeExecutionId to undefined,
 	// but we still want to accept new executions (re-execution scenario).
-	if (typeof workflowExecutionStateStore.activeExecutionId === 'undefined' && !isIframe) {
+	if (typeof executionStateStore.activeExecutionId === 'undefined' && !isIframe) {
 		return;
 	}
 
 	// Determine if we need to (re)initialize execution tracking state
 	const needsInit =
-		workflowExecutionStateStore.activeExecutionId === null ||
-		typeof workflowExecutionStateStore.activeExecutionId === 'undefined' ||
-		(isIframe && workflowExecutionStateStore.activeExecutionId !== data.executionId);
+		executionStateStore.activeExecutionId === null ||
+		typeof executionStateStore.activeExecutionId === 'undefined' ||
+		(isIframe && executionStateStore.activeExecutionId !== data.executionId);
 
 	if (needsInit) {
-		workflowExecutionStateStore.promotePendingExecution(data.executionId);
+		executionStateStore.promotePendingExecution(data.executionId);
 	}
 
 	const executionDataStore = useExecutionDataStore(createExecutionDataId(data.executionId));

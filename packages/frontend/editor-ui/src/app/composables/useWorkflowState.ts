@@ -6,7 +6,6 @@ import {
 } from '@/app/stores/workflowDocument.store';
 import { DEFAULT_SETTINGS } from '@/app/stores/workflowDocument/useWorkflowDocumentSettings';
 import { useWorkflowsStore } from '@/app/stores/workflows.store';
-import { useWorkflowStateStore } from '@/app/stores/workflowState.store';
 import {
 	disposeWorkflowExecutionStateStore,
 	useWorkflowExecutionStateStore,
@@ -28,7 +27,6 @@ import { IN_PROGRESS_EXECUTION_ID } from '@/app/constants/placeholders';
 
 export function useWorkflowState() {
 	const ws = useWorkflowsStore();
-	const workflowStateStore = useWorkflowStateStore();
 	const rootStore = useRootStore();
 
 	////
@@ -36,35 +34,35 @@ export function useWorkflowState() {
 	////
 
 	function setWorkflowExecutionData(workflowResultData: IExecutionResponse | null) {
-		const workflowExecutionStateStore = useWorkflowExecutionStateStore(
+		const executionStateStore = useWorkflowExecutionStateStore(
 			createWorkflowDocumentId(ws.workflowId),
 		);
 		if (workflowResultData === null) {
-			workflowExecutionStateStore.setPendingExecution(null);
-			workflowExecutionStateStore.clearDisplayedExecution();
+			executionStateStore.setPendingExecution(null);
+			executionStateStore.clearDisplayedExecution();
 		} else if (workflowResultData.id === IN_PROGRESS_EXECUTION_ID) {
-			workflowExecutionStateStore.setPendingExecution(workflowResultData);
-			workflowExecutionStateStore.setActiveExecutionId(null);
+			executionStateStore.setPendingExecution(workflowResultData);
+			executionStateStore.setActiveExecutionId(null);
 			useExecutionDataStore(createExecutionDataId(IN_PROGRESS_EXECUTION_ID)).setExecution(
 				workflowResultData,
 			);
 		} else {
-			workflowExecutionStateStore.trackExecutionId(workflowResultData.id);
+			executionStateStore.trackExecutionId(workflowResultData.id);
 			useExecutionDataStore(createExecutionDataId(workflowResultData.id)).setExecution(
 				workflowResultData,
 			);
-			if (typeof workflowExecutionStateStore.activeExecutionId !== 'string') {
-				workflowExecutionStateStore.setPendingExecution(null);
-				workflowExecutionStateStore.setActiveExecutionId(undefined);
-				workflowExecutionStateStore.setDisplayedExecutionId(workflowResultData.id);
+			if (typeof executionStateStore.activeExecutionId !== 'string') {
+				executionStateStore.setPendingExecution(null);
+				executionStateStore.setActiveExecutionId(undefined);
+				executionStateStore.setDisplayedExecutionId(workflowResultData.id);
 			}
 		}
 	}
 
 	function setActiveExecutionId(id: string | null | undefined) {
-		useWorkflowExecutionStateStore(createWorkflowDocumentId(ws.workflowId)).setActiveExecutionId(
-			id,
-		);
+		useWorkflowExecutionStateStore(
+			createWorkflowDocumentId(ws.workflowId),
+		).setActiveExecutionId(id);
 	}
 
 	async function getNewWorkflowData(
@@ -103,14 +101,12 @@ export function useWorkflowState() {
 
 	function markExecutionAsStopped(stopData?: IExecutionsStopData) {
 		const workflowDocumentStore = useWorkflowDocumentStore(createWorkflowDocumentId(ws.workflowId));
-		const workflowExecutionStateStore = useWorkflowExecutionStateStore(
-			workflowDocumentStore.documentId,
-		);
-		const activeExecutionId = workflowExecutionStateStore.activeExecutionId;
+		const executionStateStore = useWorkflowExecutionStateStore(workflowDocumentStore.documentId);
+		const activeExecutionId = executionStateStore.activeExecutionId;
 
-		workflowExecutionStateStore.setActiveExecutionId(undefined);
-		workflowStateStore.executingNode.clearNodeExecutionQueue();
-		workflowExecutionStateStore.setExecutionWaitingForWebhook(false);
+		executionStateStore.setActiveExecutionId(undefined);
+		executionStateStore.executingNode.clearNodeExecutionQueue();
+		executionStateStore.setExecutionWaitingForWebhook(false);
 
 		documentTitle.setDocumentTitle(workflowDocumentStore.name, 'IDLE');
 
@@ -127,12 +123,12 @@ export function useWorkflowState() {
 			executionDataStore.clearExecutionStartedData();
 			executionDataStore.markAsStopped(stopData);
 			if (stopData) {
-				workflowExecutionStateStore.applyStopDataToPendingExecution(stopData);
+				executionStateStore.applyStopDataToPendingExecution(stopData);
 			}
 		} else {
 			// activeExecutionId === undefined: fall back to displayedExecutionId for the
 			// stop-race-with-finished case where active was just cleared.
-			const displayedExecutionId = workflowExecutionStateStore.displayedExecutionId;
+			const displayedExecutionId = executionStateStore.displayedExecutionId;
 			if (typeof displayedExecutionId === 'string') {
 				const executionDataStore = useExecutionDataStore(
 					createExecutionDataId(displayedExecutionId),
@@ -148,21 +144,17 @@ export function useWorkflowState() {
 	function resetState() {
 		const wid = ws.workflowId;
 		if (!wid) {
-			workflowStateStore.executingNode.executingNode.length = 0;
 			useBuilderStore().resetManualExecutionStats();
 			return;
 		}
-		const workflowExecutionStateStore = useWorkflowExecutionStateStore(
-			createWorkflowDocumentId(wid),
-		);
+		const executionStateStore = useWorkflowExecutionStateStore(createWorkflowDocumentId(wid));
 		// Disposes every tracked executionData store + IN_PROGRESS placeholder, then clears all
-		// session-level fields.
-		workflowExecutionStateStore.resetExecutionState();
+		// session-level fields (including the executingNode queue).
+		executionStateStore.resetExecutionState();
 		// Then dispose the per-workflow state store so pinia state doesn't accumulate one entry
 		// per workflow ever opened in this session.
-		disposeWorkflowExecutionStateStore(workflowExecutionStateStore);
+		disposeWorkflowExecutionStateStore(executionStateStore);
 
-		workflowStateStore.executingNode.executingNode.length = 0;
 		useBuilderStore().resetManualExecutionStats();
 	}
 
@@ -176,8 +168,11 @@ export function useWorkflowState() {
 		// Execution
 		markExecutionAsStopped,
 
-		// reexport
-		executingNode: workflowStateStore.executingNode,
+		// re-export from the per-workflow execution-state store
+		get executingNode() {
+			return useWorkflowExecutionStateStore(createWorkflowDocumentId(ws.workflowId))
+				.executingNode;
+		},
 	};
 }
 

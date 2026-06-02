@@ -11,7 +11,7 @@ import { IN_PROGRESS_EXECUTION_ID } from '@/app/constants/placeholders';
 describe('useWorkflowState', () => {
 	let workflowsStore: ReturnType<typeof useWorkflowsStore>;
 	let workflowState: WorkflowState;
-	let workflowExecutionStateStore: ReturnType<typeof useWorkflowExecutionStateStore>;
+	let executionStateStore: ReturnType<typeof useWorkflowExecutionStateStore>;
 	let executionDataStore: ReturnType<typeof useExecutionDataStore>;
 
 	beforeEach(() => {
@@ -21,7 +21,7 @@ describe('useWorkflowState', () => {
 		workflowsStore.setWorkflowId('test-wf');
 		workflowState = useWorkflowState();
 
-		workflowExecutionStateStore = useWorkflowExecutionStateStore(
+		executionStateStore = useWorkflowExecutionStateStore(
 			createWorkflowDocumentId('test-wf'),
 		);
 	});
@@ -29,7 +29,7 @@ describe('useWorkflowState', () => {
 	describe('markExecutionAsStopped', () => {
 		beforeEach(() => {
 			// Set up active execution in the facade stores
-			workflowExecutionStateStore.setActiveExecutionId('test-exec-id');
+			executionStateStore.setActiveExecutionId('test-exec-id');
 
 			executionDataStore = useExecutionDataStore(createExecutionDataId('test-exec-id'));
 			executionDataStore.setExecution(
@@ -91,15 +91,15 @@ describe('useWorkflowState', () => {
 		describe('when activeExecutionId is null (pending scaffold)', () => {
 			beforeEach(() => {
 				// Reset to pending state instead of the string-id default from outer beforeEach.
-				workflowExecutionStateStore.setActiveExecutionId(undefined);
-				workflowExecutionStateStore.setPendingExecution(
+				executionStateStore.setActiveExecutionId(undefined);
+				executionStateStore.setPendingExecution(
 					createTestWorkflowExecutionResponse({
 						id: IN_PROGRESS_EXECUTION_ID,
 						status: 'running',
 					}),
 				);
 				// Re-set since promotePendingExecution would have moved it; emulate raw scaffold state.
-				workflowExecutionStateStore.setActiveExecutionId(null);
+				executionStateStore.setActiveExecutionId(null);
 
 				useExecutionDataStore(createExecutionDataId(IN_PROGRESS_EXECUTION_ID)).setExecution(
 					createTestWorkflowExecutionResponse({
@@ -143,11 +143,11 @@ describe('useWorkflowState', () => {
 					mode: 'manual',
 				});
 
-				expect(workflowExecutionStateStore.pendingExecution?.status).toBe('canceled');
-				expect(workflowExecutionStateStore.pendingExecution?.startedAt).toEqual(
+				expect(executionStateStore.pendingExecution?.status).toBe('canceled');
+				expect(executionStateStore.pendingExecution?.startedAt).toEqual(
 					new Date('2023-01-01T10:00:00Z'),
 				);
-				expect(workflowExecutionStateStore.pendingExecution?.stoppedAt).toEqual(
+				expect(executionStateStore.pendingExecution?.stoppedAt).toEqual(
 					new Date('2023-01-01T10:05:00Z'),
 				);
 			});
@@ -157,10 +157,10 @@ describe('useWorkflowState', () => {
 			beforeEach(() => {
 				// Simulate post-stop-race: active was just cleared, but displayed still points
 				// at the freshly-fetched finished execution.
-				workflowExecutionStateStore.setActiveExecutionId('display-exec');
-				workflowExecutionStateStore.setActiveExecutionId(undefined);
-				expect(workflowExecutionStateStore.activeExecutionId).toBeUndefined();
-				expect(workflowExecutionStateStore.displayedExecutionId).toBe('display-exec');
+				executionStateStore.setActiveExecutionId('display-exec');
+				executionStateStore.setActiveExecutionId(undefined);
+				expect(executionStateStore.activeExecutionId).toBeUndefined();
+				expect(executionStateStore.displayedExecutionId).toBe('display-exec');
 
 				useExecutionDataStore(createExecutionDataId('display-exec')).setExecution(
 					createTestWorkflowExecutionResponse({
@@ -199,15 +199,15 @@ describe('useWorkflowState', () => {
 	describe('resetState', () => {
 		it('disposes every executionData store this workflow ever bound, including rolled-out ids', () => {
 			// Three sequential runs — exec-1 rolls out of previousExecutionId after run 3.
-			workflowExecutionStateStore.setActiveExecutionId('exec-1');
+			executionStateStore.setActiveExecutionId('exec-1');
 			useExecutionDataStore(createExecutionDataId('exec-1')).setExecution(
 				createTestWorkflowExecutionResponse({ id: 'exec-1' }),
 			);
-			workflowExecutionStateStore.setActiveExecutionId('exec-2');
+			executionStateStore.setActiveExecutionId('exec-2');
 			useExecutionDataStore(createExecutionDataId('exec-2')).setExecution(
 				createTestWorkflowExecutionResponse({ id: 'exec-2' }),
 			);
-			workflowExecutionStateStore.setActiveExecutionId('exec-3');
+			executionStateStore.setActiveExecutionId('exec-3');
 			useExecutionDataStore(createExecutionDataId('exec-3')).setExecution(
 				createTestWorkflowExecutionResponse({ id: 'exec-3' }),
 			);
@@ -220,13 +220,13 @@ describe('useWorkflowState', () => {
 		});
 
 		it('clears displayedExecutionId so workflowExecutionData reads as null', () => {
-			workflowExecutionStateStore.setActiveExecutionId('exec-A');
+			executionStateStore.setActiveExecutionId('exec-A');
 			useExecutionDataStore(createExecutionDataId('exec-A')).setExecution(
 				createTestWorkflowExecutionResponse({ id: 'exec-A', finished: true, status: 'success' }),
 			);
 			// Simulate post-finish: active cleared, displayed preserved (the deliberate UX behavior).
-			workflowExecutionStateStore.setActiveExecutionId(undefined);
-			expect(workflowExecutionStateStore.displayedExecutionId).toBe('exec-A');
+			executionStateStore.setActiveExecutionId(undefined);
+			expect(executionStateStore.displayedExecutionId).toBe('exec-A');
 			expect(workflowsStore.workflowExecutionData?.id).toBe('exec-A');
 
 			workflowState.resetState();
@@ -239,7 +239,7 @@ describe('useWorkflowState', () => {
 		});
 
 		it('disposes the IN_PROGRESS placeholder store along with the pending scaffold', () => {
-			workflowExecutionStateStore.setPendingExecution(
+			executionStateStore.setPendingExecution(
 				createTestWorkflowExecutionResponse({
 					id: IN_PROGRESS_EXECUTION_ID,
 					status: 'running',
@@ -264,11 +264,11 @@ describe('useWorkflowState', () => {
 
 		it('reopening the same workflow id after resetWorkspace order surfaces no stale state', () => {
 			// Stage execution on test-wf
-			workflowExecutionStateStore.setActiveExecutionId('exec-A');
+			executionStateStore.setActiveExecutionId('exec-A');
 			useExecutionDataStore(createExecutionDataId('exec-A')).setExecution(
 				createTestWorkflowExecutionResponse({ id: 'exec-A', finished: true, status: 'success' }),
 			);
-			workflowExecutionStateStore.setActiveExecutionId(undefined);
+			executionStateStore.setActiveExecutionId(undefined);
 			expect(workflowsStore.workflowExecutionData?.id).toBe('exec-A');
 
 			// Mirror resetWorkspace ordering: resetState first (while workflowId is still set),

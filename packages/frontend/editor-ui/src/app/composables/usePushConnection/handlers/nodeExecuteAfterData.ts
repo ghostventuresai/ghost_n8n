@@ -17,12 +17,12 @@ export async function nodeExecuteAfterData({ data: pushData }: NodeExecuteAfterD
 	const workflowDocumentStore = computed(() =>
 		useWorkflowDocumentStore(createWorkflowDocumentId(workflowsStore.workflowId)),
 	);
-	const workflowExecutionStateStore = useWorkflowExecutionStateStore(
+	const executionStateStore = useWorkflowExecutionStateStore(
 		workflowDocumentStore.value.documentId,
 	);
 	const schemaPreviewStore = useSchemaPreviewStore();
 
-	const activeExecutionId = workflowExecutionStateStore.activeExecutionId;
+	const activeExecutionId = executionStateStore.activeExecutionId;
 	if (typeof activeExecutionId === 'string') {
 		useExecutionDataStore(createExecutionDataId(activeExecutionId)).updateNodeExecutionRunData(
 			pushData,

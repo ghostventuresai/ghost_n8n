@@ -10,7 +10,7 @@ import { createExecutionDataId, useExecutionDataStore } from '@/app/stores/execu
 
 describe('nodeExecuteAfterData', () => {
 	let workflowsStore: ReturnType<typeof useWorkflowsStore>;
-	let workflowExecutionStateStore: ReturnType<typeof useWorkflowExecutionStateStore>;
+	let executionStateStore: ReturnType<typeof useWorkflowExecutionStateStore>;
 	let executionDataStore: ReturnType<typeof useExecutionDataStore>;
 
 	beforeEach(() => {
@@ -19,7 +19,7 @@ describe('nodeExecuteAfterData', () => {
 		workflowsStore = useWorkflowsStore();
 		workflowsStore.setWorkflowId('test-wf');
 
-		workflowExecutionStateStore = useWorkflowExecutionStateStore(
+		executionStateStore = useWorkflowExecutionStateStore(
 			createWorkflowDocumentId('test-wf'),
 		);
 
@@ -49,7 +49,7 @@ describe('nodeExecuteAfterData', () => {
 			}),
 		);
 
-		workflowExecutionStateStore.setActiveExecutionId('exec-1');
+		executionStateStore.setActiveExecutionId('exec-1');
 	});
 
 	it('should update node execution data with incoming payload', async () => {
