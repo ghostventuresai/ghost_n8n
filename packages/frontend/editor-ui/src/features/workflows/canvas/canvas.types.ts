@@ -144,6 +144,8 @@ export interface CanvasGroupViewState {
 	memberRect: { x: number; y: number; width: number; height: number };
 	isCollapsed: boolean;
 	autofocusTitle: boolean;
+	executionStatus: ExecutionStatus | undefined;
+	maxMemberIterations: number;
 }
 
 export type CanvasGroupNode = Node<CanvasGroupViewState>;

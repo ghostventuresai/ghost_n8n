@@ -617,6 +617,11 @@ export function useCanvasMapping({
 		if (!groupView) return [];
 		const allGroups = workflowDocumentStore.value.allGroups;
 		if (allGroups.length === 0) return [];
+		const memberIterationsById: Record<string, number> = {};
+		for (const node of nodes.value) {
+			memberIterationsById[node.id] =
+				filterOutCanceled(nodeExecutionRunDataById.value[node.id])?.length ?? 0;
+		}
 		return mapGroupsToVueFlowNodes({
 			allGroups,
 			getNodeById: (id) => workflowDocumentStore.value.getNodeById(id),
@@ -624,6 +629,14 @@ export function useCanvasMapping({
 			isGroupCollapsed: (id) => groupView.isGroupCollapsed(id),
 			autofocusGroupId: nodeGroupIdToAutofocusTitle?.value ?? null,
 			readOnly: readOnly.value,
+			aggregates: {
+				nodeExecutionRunningById: nodeExecutionRunningById.value,
+				nodeExecutionWaitingForNextById: nodeExecutionWaitingForNextById.value,
+				nodeExecutionWaitingById: nodeExecutionWaitingById.value,
+				nodeHasIssuesById: nodeHasIssuesById.value,
+				nodeExecutionStatusById: nodeExecutionStatusById.value,
+				memberIterationsById,
+			},
 		});
 	});
 

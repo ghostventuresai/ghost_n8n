@@ -4,6 +4,7 @@ import { useI18n } from '@n8n/i18n';
 import { N8nIconButton, N8nInlineTextEdit, N8nTooltip } from '@n8n/design-system';
 import { Handle, Position, useVueFlow } from '@vue-flow/core';
 import KeyboardShortcutTooltip from '@/app/components/KeyboardShortcutTooltip.vue';
+import CanvasNodeStatusMark from '../nodes/render-types/parts/CanvasNodeStatusMark.vue';
 import {
 	GROUP_HEADER_HEIGHT as HEADER_HEIGHT,
 	GROUP_PADDING_Y_BOTTOM as PADDING_Y_BOTTOM,
@@ -47,6 +48,8 @@ const titleText = useTemplateRef<HTMLElement>('titleText');
 
 const group = computed(() => props.data.group);
 const isCollapsed = computed(() => props.data.isCollapsed);
+const executionStatus = computed(() => props.data.executionStatus);
+const maxMemberIterations = computed(() => props.data.maxMemberIterations);
 
 const frameStyle = computed(() => ({
 	top: `${HEADER_HEIGHT}px`,
@@ -131,7 +134,15 @@ function onWrapperPointerDown(event: PointerEvent) {
 
 <template>
 	<div
-		:class="[$style.wrapper, isCollapsed ? $style.collapsed : '', selected ? $style.selected : '']"
+		:class="[
+			$style.wrapper,
+			isCollapsed ? $style.collapsed : '',
+			selected ? $style.selected : '',
+			executionStatus === 'success' ? $style.success : '',
+			executionStatus === 'error' || executionStatus === 'crashed' ? $style.error : '',
+			executionStatus === 'running' ? $style.running : '',
+			executionStatus === 'waiting' ? $style.waiting : '',
+		]"
 		:style="{
 			width: '100%',
 			height: `${HEADER_HEIGHT}px`,
@@ -213,6 +224,20 @@ function onWrapperPointerDown(event: PointerEvent) {
 						</div>
 					</N8nTooltip>
 				</div>
+				<div
+					v-if="executionStatus === 'success'"
+					:class="$style.statusIcons"
+					data-test-id="canvas-node-group-status-success"
+				>
+					<CanvasNodeStatusMark status="success" :iterations="maxMemberIterations" />
+				</div>
+				<div
+					v-else-if="executionStatus === 'error' || executionStatus === 'crashed'"
+					:class="$style.statusIcons"
+					data-test-id="canvas-node-group-status-error"
+				>
+					<CanvasNodeStatusMark status="error" />
+				</div>
 			</div>
 		</div>
 
@@ -254,7 +279,36 @@ function onWrapperPointerDown(event: PointerEvent) {
 		box-shadow: 0 0 0 calc(6px * var(--canvas-zoom-compensation-factor, 1))
 			var(--canvas--color--selected-transparent);
 	}
+
+	// Status only manifests when the group is collapsed — when expanded
+	// the members render their own outlines.
+	.wrapper.collapsed.success & {
+		@include styles.status-success;
+	}
+	.wrapper.collapsed.error & {
+		@include styles.status-error;
+	}
+	.wrapper.collapsed.running & {
+		@include styles.status-running-border;
+	}
+	.wrapper.collapsed.waiting & {
+		@include styles.status-waiting-border;
+	}
 }
+
+/* stylelint-disable */
+.wrapper.collapsed.running .titleBar::after,
+.wrapper.collapsed.waiting .titleBar::after {
+	@include styles.status-animated-after;
+	border-radius: var(--radius--lg);
+}
+.wrapper.collapsed.running .titleBar::after {
+	@include styles.status-running-animation;
+}
+.wrapper.collapsed.waiting .titleBar::after {
+	@include styles.status-waiting-animation;
+}
+/* stylelint-enable */
 
 .content {
 	display: flex;
@@ -288,6 +342,13 @@ function onWrapperPointerDown(event: PointerEvent) {
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
+}
+
+.statusIcons {
+	display: flex;
+	align-items: center;
+	margin-left: var(--spacing--xs);
+	flex-shrink: 0;
 }
 
 .toolbar {
