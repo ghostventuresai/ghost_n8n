@@ -131,6 +131,7 @@ describe('ExecutionRepository', () => {
 			test.each`
 				filterStatus  | entityStatus
 				${'canceled'} | ${'canceled'}
+				${'crashed'}  | ${'crashed'}
 				${'error'}    | ${In(['error', 'crashed'])}
 				${'running'}  | ${'running'}
 				${'success'}  | ${'success'}
@@ -154,7 +155,6 @@ describe('ExecutionRepository', () => {
 
 			test.each`
 				filterStatus
-				${'crashed'}
 				${'new'}
 				${'unknown'}
 			`(
