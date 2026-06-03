@@ -67,9 +67,16 @@ export class McpRegistryNodeLoader implements NodeLoader {
 		const { type: baseNode, sourcePath } = baseLoaded;
 		const { description: baseDescription } = NodeHelpers.getVersionedNodeType(baseNode);
 
+		const isKnownCredentialType = (name: string): boolean =>
+			Object.hasOwn(this.loadNodesAndCredentials.knownCredentials, name);
+
 		for (const server of this.servers) {
-			const nodeDescription = serverToNodeDescription(server, baseDescription);
-			const credentialDescription = serverToCredentialDescription(server);
+			const nodeDescription = serverToNodeDescription(
+				server,
+				baseDescription,
+				isKnownCredentialType,
+			);
+			const credentialDescription = serverToCredentialDescription(server, isKnownCredentialType);
 			if (!nodeDescription || !credentialDescription) continue;
 
 			const bareName = camelCase(server.slug);
