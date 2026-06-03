@@ -192,6 +192,7 @@ import { CreateWorkflowPublicationOutboxTable1784000000020 } from '../common/178
 import { AddSubAgentLinkageToAgentExecutionThreads1784000000022 } from '../common/1784000000022-AddSubAgentLinkageToAgentExecutionThreads';
 import { CreateInstanceAiMcpRegistryConnectionTable1784000000023 } from '../common/1784000000023-CreateInstanceAiMcpRegistryConnectionTable';
 import { AddResourceToOAuthAuthorizationCodes1784000000024 } from '../common/1784000000024-AddResourceToOAuthAuthorizationCodes';
+import { CreateAgentChatSubscriptions1784000000026 } from '../common/1784000000026-CreateAgentChatSubscriptions';
 import type { Migration } from '../migration-types';
 import { CreateAgentTaskDefinitionTable1784000000021 } from './1784000000021-CreateAgentTaskDefinitionTable';
 import { MigrateRedactionEnforcementToFloor1784000000025 } from '../common/1784000000025-MigrateRedactionEnforcementToFloor';
@@ -393,6 +394,7 @@ const sqliteMigrations: Migration[] = [
 	CreateInstanceAiMcpRegistryConnectionTable1784000000023,
 	AddResourceToOAuthAuthorizationCodes1784000000024,
 	MigrateRedactionEnforcementToFloor1784000000025,
+	CreateAgentChatSubscriptions1784000000026,
 ];
 
 export { sqliteMigrations };
