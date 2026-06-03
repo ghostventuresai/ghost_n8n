@@ -195,6 +195,7 @@ import { AddResourceToOAuthAuthorizationCodes1784000000024 } from '../common/178
 import type { Migration } from '../migration-types';
 import { CreateAgentTaskDefinitionTable1784000000021 } from './1784000000021-CreateAgentTaskDefinitionTable';
 import { MigrateRedactionEnforcementToFloor1784000000025 } from '../common/1784000000025-MigrateRedactionEnforcementToFloor';
+import { AddProjectIdToInstanceAiThread1784000000026 } from '../common/1784000000026-AddProjectIdToInstanceAiThread';
 
 const sqliteMigrations: Migration[] = [
 	InitialMigration1588102412422,
@@ -393,6 +394,7 @@ const sqliteMigrations: Migration[] = [
 	CreateInstanceAiMcpRegistryConnectionTable1784000000023,
 	AddResourceToOAuthAuthorizationCodes1784000000024,
 	MigrateRedactionEnforcementToFloor1784000000025,
+	AddProjectIdToInstanceAiThread1784000000026,
 ];
 
 export { sqliteMigrations };
