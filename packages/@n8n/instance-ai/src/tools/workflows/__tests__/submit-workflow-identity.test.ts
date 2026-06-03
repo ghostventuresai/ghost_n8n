@@ -1,3 +1,5 @@
+import { vi } from 'vitest';
+
 import { createRemediation } from '../../../workflow-loop/remediation';
 import type { WorkflowLoopState } from '../../../workflow-loop/workflow-loop-state';
 import {
@@ -279,12 +281,231 @@ describe('wrapSubmitExecuteWithIdentity', () => {
 		const second = await wrapped({});
 
 		expect(first.remediation).toBe(remediation);
+		// Short-circuited blocked responses preserve the real failure from the
+		// last actual attempt (errors[]) rather than echoing remediation guidance.
+		// The remediation itself is still propagated so the `shouldEdit: false`
+		// signal remains intact.
 		expect(second).toMatchObject({
+			success: false,
+			errors: ['Workflow save failed.'],
+			remediation,
+		});
+		expect(execute).toHaveBeenCalledTimes(1);
+	});
+
+	it('carries errorDetails and nodeIndex through to short-circuited blocked responses', async () => {
+		// Without this, the AI sees the remediation guidance ("Stop editing.") as the only error signal on follow-up calls
+		// and loses the structured Zod path / offending node JSON / nodeIndex.
+		let terminalRemediation: SubmitWorkflowOutput['remediation'];
+		const remediation = createRemediation({
+			category: 'blocked',
+			shouldEdit: false,
+			reason: 'workflow_save_failed',
+			guidance: 'Stop editing.',
+		});
+		const richFirstFailure: SubmitWorkflowOutput = {
+			success: false,
+			errors: ['Workflow save failed: nodes[9].position invalid_type'],
+			errorDetails: [
+				{
+					path: 'nodes[9].position',
+					code: 'invalid_type',
+					message: 'Expected tuple, received null',
+					offendingValue: null,
+					nodeJson: {
+						name: 'Manual Trigger (temp)',
+						type: 'n8n-nodes-base.manualTrigger',
+					},
+				},
+			],
+			nodeIndex: [
+				{ index: 0, name: 'Gmail Trigger' },
+				{ index: 9, name: 'Manual Trigger (temp)' },
+			],
+			remediation,
+		};
+		const execute = vi
+			.fn<(input: SubmitWorkflowInput) => Promise<SubmitWorkflowOutput>>()
+			.mockResolvedValueOnce(richFirstFailure)
+			.mockResolvedValueOnce({ success: true, workflowId: 'wf_should_not_save' });
+		const wrapped = wrapSubmitExecuteWithIdentity(execute, resolvePath, {
+			getTerminalRemediation: () => terminalRemediation,
+			onTerminalRemediation: (recorded) => {
+				terminalRemediation = recorded;
+			},
+		});
+
+		await wrapped({});
+		const second = await wrapped({});
+
+		expect(execute).toHaveBeenCalledTimes(1);
+		expect(second).toMatchObject({
+			success: false,
+			errors: ['Workflow save failed: nodes[9].position invalid_type'],
+			errorDetails: richFirstFailure.errorDetails,
+			nodeIndex: richFirstFailure.nodeIndex,
+			remediation,
+		});
+	});
+
+	it('scopes captured diagnostics per filePath so a blocked response never leaks another file errors', async () => {
+		// A failure for the main file must not surface its errors/errorDetails/nodeIndex
+		// when a *different* file is short-circuited by terminal remediation. The block
+		// for the chunk path has no real failure of its own, so it falls back to guidance.
+		let terminalRemediation: SubmitWorkflowOutput['remediation'];
+		const remediation = createRemediation({
+			category: 'blocked',
+			shouldEdit: false,
+			reason: 'workflow_save_failed',
+			guidance: 'Stop editing.',
+		});
+		const mainFailure: SubmitWorkflowOutput = {
+			success: false,
+			errors: ['Workflow save failed: nodes[9].position invalid_type'],
+			errorDetails: [
+				{
+					path: 'nodes[9].position',
+					code: 'invalid_type',
+					message: 'Expected tuple, received null',
+					offendingValue: null,
+					nodeJson: { name: 'Manual Trigger (temp)', type: 'n8n-nodes-base.manualTrigger' },
+				},
+			],
+			nodeIndex: [{ index: 9, name: 'Manual Trigger (temp)' }],
+			remediation,
+		};
+		const execute = vi
+			.fn<(input: SubmitWorkflowInput) => Promise<SubmitWorkflowOutput>>()
+			.mockResolvedValueOnce(mainFailure);
+		const wrapped = wrapSubmitExecuteWithIdentity(execute, resolvePath, {
+			getTerminalRemediation: () => terminalRemediation,
+			onTerminalRemediation: (recorded) => {
+				terminalRemediation = recorded;
+			},
+		});
+
+		// Main file fails and records its diagnostic + arms terminal remediation.
+		await wrapped({ filePath: MAIN_PATH });
+
+		// A submit for the chunk path is now short-circuited by the terminal
+		// remediation. It must NOT inherit the main file's errors.
+		const blockedChunk = await wrapped({ filePath: CHUNK_PATH });
+		expect(blockedChunk).toMatchObject({
 			success: false,
 			errors: ['Stop editing.'],
 			remediation,
 		});
+		expect(blockedChunk.errorDetails).toBeUndefined();
+		expect(blockedChunk.nodeIndex).toBeUndefined();
+
+		// The main file's own blocked follow-up still carries its real diagnostics.
+		const blockedMain = await wrapped({ filePath: MAIN_PATH });
+		expect(blockedMain).toMatchObject({
+			success: false,
+			errors: mainFailure.errors,
+			errorDetails: mainFailure.errorDetails,
+			nodeIndex: mainFailure.nodeIndex,
+			remediation,
+		});
+
+		// Only the first real dispatch ran; both later calls were short-circuited.
 		expect(execute).toHaveBeenCalledTimes(1);
+	});
+
+	it('clears captured diagnostics after a successful submit so a later block does not echo the stale error', async () => {
+		// fail → success → terminal block for the SAME path. The success must
+		// invalidate the earlier failure diagnostics; otherwise the short-circuited
+		// block (e.g. post_submit_budget_exhausted, which only fires after a save)
+		// would surface the resolved error instead of the terminal guidance.
+		let terminalRemediation: SubmitWorkflowOutput['remediation'] = undefined;
+		const blockRemediation = createRemediation({
+			category: 'blocked',
+			shouldEdit: false,
+			reason: 'post_submit_budget_exhausted',
+			guidance: 'The workflow was saved, but the repair budget is exhausted.',
+		});
+		const execute = vi
+			.fn<(input: SubmitWorkflowInput) => Promise<SubmitWorkflowOutput>>()
+			.mockResolvedValueOnce({
+				success: false,
+				errors: ['Workflow save failed: nodes[9].position invalid_type'],
+				errorDetails: [
+					{
+						path: 'nodes[9].position',
+						code: 'invalid_type',
+						message: 'Expected tuple, received null',
+						offendingValue: null,
+						nodeJson: { name: 'Manual Trigger (temp)', type: 'n8n-nodes-base.manualTrigger' },
+					},
+				],
+				nodeIndex: [{ index: 9, name: 'Manual Trigger (temp)' }],
+			})
+			.mockResolvedValueOnce({ success: true, workflowId: 'wf_saved' });
+		const wrapped = wrapSubmitExecuteWithIdentity(execute, resolvePath, {
+			getTerminalRemediation: () => terminalRemediation,
+		});
+
+		// 1. First submit fails and records the failure diagnostics for the path.
+		const failed = await wrapped({});
+		expect(failed.success).toBe(false);
+
+		// 2. Second submit for the same path succeeds — clears the stale diagnostics.
+		const saved = await wrapped({});
+		expect(saved).toMatchObject({ success: true, workflowId: 'wf_saved' });
+
+		// 3. A terminal block now arises and a later submit is short-circuited.
+		//    It must surface the terminal guidance, not the resolved step-1 error.
+		terminalRemediation = blockRemediation;
+		const blocked = await wrapped({});
+		expect(blocked).toMatchObject({
+			success: false,
+			errors: ['The workflow was saved, but the repair budget is exhausted.'],
+			remediation: blockRemediation,
+		});
+		expect(blocked.errorDetails).toBeUndefined();
+		expect(blocked.nodeIndex).toBeUndefined();
+		expect(execute).toHaveBeenCalledTimes(2);
+	});
+
+	it('falls back to remediation guidance when no prior failure was captured', async () => {
+		// If a terminal remediation appears before any submit attempt has run
+		// (e.g. carried over from a different code path), there's no real error
+		// to preserve — fall back to the guidance text so the AI still gets a
+		// human-readable explanation rather than an empty errors[].
+		const remediation = createRemediation({
+			category: 'needs_setup',
+			shouldEdit: false,
+			reason: 'mocked_credentials_or_placeholders',
+			guidance: 'Route to setup.',
+		});
+		const state: WorkflowLoopState = {
+			workItemId: 'wi_test',
+			threadId: 'thread_1',
+			runId: 'run_1',
+			phase: 'blocked',
+			status: 'blocked',
+			source: 'create',
+			rebuildAttempts: 0,
+			lastRemediation: remediation,
+		};
+		const execute = vi.fn<(input: SubmitWorkflowInput) => Promise<SubmitWorkflowOutput>>();
+		const wrapped = wrapSubmitExecuteWithIdentity(execute, resolvePath, {
+			getWorkflowLoopState: async () => {
+				await Promise.resolve();
+				return state;
+			},
+		});
+
+		const result = await wrapped({});
+
+		expect(execute).not.toHaveBeenCalled();
+		expect(result).toMatchObject({
+			success: false,
+			errors: ['Route to setup.'],
+			remediation,
+		});
+		expect(result.errorDetails).toBeUndefined();
+		expect(result.nodeIndex).toBeUndefined();
 	});
 
 	it('returns terminal remediation to concurrent submit waiters when the first submit stops editing', async () => {
@@ -320,9 +541,12 @@ describe('wrapSubmitExecuteWithIdentity', () => {
 		release();
 
 		await expect(first).resolves.toMatchObject({ success: false, remediation });
+		// Concurrent waiters get the same preserved-real-errors treatment as
+		// sequential short-circuits — see the "records terminal submit output"
+		// case above for rationale.
 		await expect(second).resolves.toMatchObject({
 			success: false,
-			errors: ['Stop editing.'],
+			errors: ['Workflow save failed.'],
 			remediation,
 		});
 		expect(execute).toHaveBeenCalledTimes(1);

@@ -23,6 +23,7 @@ import {
 	submitWorkflowInputSchema,
 	submitWorkflowOutputSchema,
 	type SubmitWorkflowAttempt,
+	type SubmitWorkflowErrorDetail,
 	type SubmitWorkflowInput,
 	type SubmitWorkflowOutput,
 } from './submit-workflow.tool';
@@ -127,6 +128,22 @@ export function wrapSubmitExecuteWithIdentity(
 ): SubmitExecute {
 	const pending = new Map<string, Promise<string>>();
 
+	/**
+	 * Diagnostic data captured from the most recent failed submit for each
+	 * resolved path, so that short-circuited blocked responses can carry the
+	 * *real* failure context instead of just the remediation guidance text.
+	 * Without this, the AI sees a generic "stop editing" message on every
+	 * follow-up attempt and loses the actual error that triggered the block.
+	 */
+	const lastFailedDiagnosticByPath = new Map<
+		string,
+		{
+			errors?: string[];
+			errorDetails?: SubmitWorkflowErrorDetail[];
+			nodeIndex?: Array<{ index: number; name: string }>;
+		}
+	>();
+
 	function recordTerminalRemediation(
 		workflowId: string | undefined,
 		remediation: RemediationMetadata | undefined,
@@ -148,11 +165,24 @@ export function wrapSubmitExecuteWithIdentity(
 		fallbackWorkflowId?: string,
 	): SubmitWorkflowOutput {
 		const guarded = options.budgetTracker?.applyToOutput(path, output) ?? output;
+		if (!guarded.success) {
+			lastFailedDiagnosticByPath.set(path, {
+				errors: guarded.errors,
+				errorDetails: guarded.errorDetails,
+				nodeIndex: guarded.nodeIndex,
+			});
+		} else {
+			// A successful submit invalidates any prior failure diagnostics for
+			// this path. Without clearing them, a later terminal-state short-circuit
+			// (e.g. post_submit_budget_exhausted) would surface the stale error.
+			lastFailedDiagnosticByPath.delete(path);
+		}
 		recordTerminalRemediation(guarded.workflowId ?? fallbackWorkflowId, guarded.remediation);
 		return guarded;
 	}
 
 	async function blockedByTerminalRemediation(
+		resolvedPath: string,
 		workflowId: string | undefined,
 	): Promise<SubmitWorkflowOutput | undefined> {
 		const terminalRemediation =
@@ -167,16 +197,22 @@ export function wrapSubmitExecuteWithIdentity(
 			attemptCount: terminalRemediation.attemptCount,
 			reason: terminalRemediation.reason,
 		});
+
+		const lastFailedDiagnostic = lastFailedDiagnosticByPath.get(resolvedPath);
+		const hasRealErrors =
+			lastFailedDiagnostic?.errors !== undefined && lastFailedDiagnostic.errors.length > 0;
 		return {
 			success: false,
-			errors: [terminalRemediation.guidance],
+			errors: hasRealErrors ? lastFailedDiagnostic.errors : [terminalRemediation.guidance],
+			errorDetails: lastFailedDiagnostic?.errorDetails,
+			nodeIndex: lastFailedDiagnostic?.nodeIndex,
 			remediation: terminalRemediation,
 		};
 	}
 
 	return async (input) => {
 		const resolvedPath = resolvePath(input.filePath);
-		const terminalResult = await blockedByTerminalRemediation(input.workflowId);
+		const terminalResult = await blockedByTerminalRemediation(resolvedPath, input.workflowId);
 		if (terminalResult) return terminalResult;
 
 		const existing = pending.get(resolvedPath);
@@ -186,7 +222,10 @@ export function wrapSubmitExecuteWithIdentity(
 			try {
 				boundId = await existing;
 			} catch (error) {
-				const terminalAfterFailure = await blockedByTerminalRemediation(input.workflowId);
+				const terminalAfterFailure = await blockedByTerminalRemediation(
+					resolvedPath,
+					input.workflowId,
+				);
 				if (terminalAfterFailure) return terminalAfterFailure;
 
 				const message = error instanceof Error ? error.message : String(error);
@@ -202,7 +241,7 @@ export function wrapSubmitExecuteWithIdentity(
 					}),
 				};
 			}
-			const terminalAfterWait = await blockedByTerminalRemediation(boundId);
+			const terminalAfterWait = await blockedByTerminalRemediation(resolvedPath, boundId);
 			if (terminalAfterWait) return terminalAfterWait;
 
 			const result = await underlying({ ...input, workflowId: boundId });
