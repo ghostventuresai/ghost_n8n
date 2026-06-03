@@ -1,7 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { registerWorkflowPreviewApp } from './workflow-preview';
-import { RESOURCE_MIME_TYPE, WORKFLOW_PREVIEW_APP_URI } from '../constants';
+import {
+	RESOURCE_MIME_TYPE,
+	WORKFLOW_PREVIEW_APP_URI,
+	WORKFLOW_PREVIEW_FRAME_DOMAINS,
+} from '../constants';
 import { loadAppHtml } from '../resource-loader';
 
 vi.mock('../resource-loader', () => ({
@@ -10,7 +14,12 @@ vi.mock('../resource-loader', () => ({
 }));
 
 type ResourceCallback = () => Promise<{
-	contents: Array<{ uri: string; mimeType: string; text: string }>;
+	contents: Array<{
+		uri: string;
+		mimeType: string;
+		text: string;
+		_meta?: { ui?: { csp?: { frameDomains?: string[] }; prefersBorder?: boolean } };
+	}>;
 }>;
 
 type CapturedResource = {
@@ -48,6 +57,14 @@ describe('registerWorkflowPreviewApp', () => {
 		expect(captured.uri).toBe(WORKFLOW_PREVIEW_APP_URI);
 		expect(captured.metadata.mimeType).toBe(RESOURCE_MIME_TYPE);
 		expect(captured.metadata.description).toMatch(/workflow/i);
+		expect(captured.metadata._meta).toEqual({
+			ui: {
+				csp: {
+					frameDomains: [...WORKFLOW_PREVIEW_FRAME_DOMAINS],
+				},
+				prefersBorder: false,
+			},
+		});
 	});
 
 	it('returns the HTML body with the expected MIME type and URI', async () => {
@@ -58,6 +75,7 @@ describe('registerWorkflowPreviewApp', () => {
 		expect(content.uri).toBe(WORKFLOW_PREVIEW_APP_URI);
 		expect(content.mimeType).toBe(RESOURCE_MIME_TYPE);
 		expect(content.text).toContain('<html');
+		expect(content._meta?.ui?.csp?.frameDomains).toEqual([...WORKFLOW_PREVIEW_FRAME_DOMAINS]);
 		expect(loadAppHtml).toHaveBeenCalledWith('workflow-preview.html');
 	});
 });
