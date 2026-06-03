@@ -213,6 +213,7 @@ describe('GlobalConfig', () => {
 			indexingBatchSize: 10,
 			useWorkflowPublicationService: false,
 			autosaveDisabled: false,
+			minScheduleIntervalSeconds: 0,
 		},
 		endpoints: {
 			metrics: {
