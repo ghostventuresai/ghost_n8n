@@ -1,0 +1,98 @@
+import { testDb } from '@n8n/backend-test-utils';
+import { WorkflowPublicationOutboxRepository } from '@n8n/db';
+import { Container } from '@n8n/di';
+import assert from 'node:assert';
+
+describe('WorkflowPublicationOutboxRepository', () => {
+	let repository: WorkflowPublicationOutboxRepository;
+
+	beforeAll(async () => {
+		await testDb.init();
+		repository = Container.get(WorkflowPublicationOutboxRepository);
+	});
+
+	beforeEach(async () => {
+		await testDb.truncate(['WorkflowPublicationOutbox']);
+	});
+
+	afterAll(async () => {
+		await testDb.terminate();
+	});
+
+	it('enqueues a pending record that can then be claimed', async () => {
+		await repository.enqueue('wf-1', 'v-1');
+
+		const claimed = await repository.claimNextPendingRecord();
+
+		expect(claimed?.workflowId).toBe('wf-1');
+		expect(claimed?.publishedVersionId).toBe('v-1');
+		expect(claimed?.status).toBe('in_progress');
+
+		const claimedAgain = await repository.claimNextPendingRecord();
+		expect(claimedAgain).toBeNull();
+	});
+
+	it('supersedes an existing pending record when re-enqueued for the same workflow', async () => {
+		await repository.enqueue('wf-1', 'v-1');
+		await repository.enqueue('wf-1', 'v-2');
+
+		const claimed = await repository.claimNextPendingRecord();
+		expect(claimed?.workflowId).toBe('wf-1');
+		expect(claimed?.publishedVersionId).toBe('v-2');
+
+		// Only one record ever existed for the workflow, so nothing else is pending.
+		const claimedAgain = await repository.claimNextPendingRecord();
+		expect(claimedAgain).toBeNull();
+	});
+
+	it('claims pending records in FIFO order', async () => {
+		await repository.enqueue('wf-1', 'v-1');
+		await repository.enqueue('wf-2', 'v-1');
+
+		const first = await repository.claimNextPendingRecord();
+		const second = await repository.claimNextPendingRecord();
+
+		expect(first?.workflowId).toBe('wf-1');
+		expect(second?.workflowId).toBe('wf-2');
+	});
+
+	it('enqueues a fresh pending record once the previous one is no longer pending', async () => {
+		await repository.enqueue('wf-1', 'v-1');
+		const claimed = await repository.claimNextPendingRecord();
+		assert(claimed);
+		await repository.markCompleted(claimed.id);
+
+		await repository.enqueue('wf-1', 'v-2');
+
+		const next = await repository.claimNextPendingRecord();
+		expect(next?.id).not.toBe(claimed.id);
+		expect(next?.publishedVersionId).toBe('v-2');
+	});
+
+	it('marks a claimed record as completed', async () => {
+		await repository.enqueue('wf-1', 'v-1');
+		const claimed = await repository.claimNextPendingRecord();
+		assert(claimed);
+
+		await repository.markCompleted(claimed.id);
+
+		const record = await repository.findOneBy({ id: claimed.id });
+		expect(record?.status).toBe('completed');
+		expect(record?.errorMessage).toBeNull();
+	});
+
+	it('marks a claimed record as failed and records the error', async () => {
+		await repository.enqueue('wf-1', 'v-1');
+		const claimed = await repository.claimNextPendingRecord();
+		assert(claimed);
+
+		await repository.markFailed(claimed.id, 'boom');
+
+		const record = await repository.findOneBy({ id: claimed.id });
+		expect(record?.status).toBe('failed');
+		expect(record?.errorMessage).toBe('boom');
+	});
+
+	// TODO: cover Postgres `FOR UPDATE SKIP LOCKED` concurrency control under
+	// parallel claimers in a follow-up.
+});
