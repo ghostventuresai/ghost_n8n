@@ -75,6 +75,7 @@ import CanvasNodeGroupTitleBar from './elements/groups/CanvasNodeGroupTitleBar.v
 import CanvasSelectionToolbar from './elements/selection/CanvasSelectionToolbar.vue';
 import { useCanvasNodeGroupActions } from '../composables/useCanvasNodeGroupActions';
 import { useCanvasNodeGroupDrag } from '../composables/useCanvasNodeGroupDrag';
+import { useCanvasNodeGroupView } from '../composables/useCanvasNodeGroupView';
 import { useExperimentalNdvStore } from '../experimental/experimentalNdv.store';
 import { type ContextMenuAction } from '@/features/shared/contextMenu/composables/useContextMenuItems';
 import { useFocusedNodesStore } from '@/features/ai/assistant/focusedNodes.store';
@@ -252,6 +253,10 @@ const isPaneReady = ref(false);
 // so action callbacks here mutate the same ref
 const injectedAutofocusRef = inject<Ref<string | null> | null>('canvasNodeGroupAutofocus', null);
 const nodeGroupIdToAutofocusTitle = injectedAutofocusRef ?? ref<string | null>(null);
+const injectedNodeGroupView = inject<ReturnType<typeof useCanvasNodeGroupView> | null>(
+	'canvasNodeGroupView',
+	null,
+);
 
 const classes = computed(() => ({
 	[$style.canvas]: true,
@@ -431,7 +436,7 @@ const keyMap = computed(() => {
 	const fullKeymap: KeyMap = {
 		...readOnlyKeymap,
 		ctrl_x: emitWithSelectedNodes((ids) => emit('cut:nodes', ids)),
-		'delete|backspace': emitWithSelectedNodes((ids) => emit('delete:nodes', ids)),
+		'delete|backspace': onDeleteSelection,
 		ctrl_d: emitWithSelectedNodes((ids) => emit('duplicate:nodes', ids)),
 		d: emitWithSelectedNodes((ids) => emit('update:nodes:enabled', ids)),
 		p: emitWithSelectedNodes((ids) => emit('update:nodes:pin', ids, 'keyboard-shortcut')),
@@ -563,12 +568,28 @@ function onSelectionDrag(event: NodeDragEvent) {
 	groupDrag.onSelectionDrag(event);
 }
 
+function onCanvasGroupToggle(groupId: string) {
+	injectedNodeGroupView?.toggleCollapsed(groupId);
+}
+
 function onCanvasGroupNameUpdate(groupId: string, name: string) {
 	workflowDocumentStore.value.updateName(groupId, name);
 }
 
 function onCanvasGroupUngroup(groupId: string) {
 	workflowDocumentStore.value.deleteGroup(groupId);
+}
+
+function onDeleteSelection() {
+	// Regular workflow nodes go through the existing delete flow
+	if (hasSelection.value) emit('delete:nodes', selectedNodeIds.value);
+
+	// If collapsed group was selected, we need to delete all its members
+	for (const node of selectedNodesAndGroups.value) {
+		if (!isCanvasNodeGroup(node)) continue;
+		const data = node.data as CanvasGroupViewState;
+		workflowDocumentStore.value.deleteGroup(data.group.id);
+	}
 }
 
 function onNodeClick({ event, node }: NodeMouseEvent) {
@@ -1259,6 +1280,7 @@ defineExpose({
 				v-bind="nodeProps"
 				:data="groupNodeDataById[nodeProps.id]"
 				:read-only="readOnly || suppressInteraction"
+				@toggle="onCanvasGroupToggle"
 				@update:name="onCanvasGroupNameUpdate"
 				@title:focused="onNodeGroupTitleFocused"
 				@ungroup="onCanvasGroupUngroup"
