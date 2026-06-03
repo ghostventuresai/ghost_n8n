@@ -48,6 +48,7 @@ describe('Tool builder — .requireApproval()', () => {
 
 		expect(tool.suspendSchema).toBeDefined();
 		expect(tool.resumeSchema).toBeDefined();
+		expect(tool.approval?.required).toBe(true);
 	});
 
 	it('build() throws when .requireApproval() is combined with .suspend()/.resume()', () => {
@@ -85,6 +86,7 @@ describe('Tool builder — .needsApprovalFn()', () => {
 
 		expect(tool.suspendSchema).toBeDefined();
 		expect(tool.resumeSchema).toBeDefined();
+		expect(tool.approval?.required).toBe(false);
 	});
 
 	it('build() throws when .needsApprovalFn() is combined with .suspend()/.resume()', () => {
@@ -250,10 +252,10 @@ describe('wrapToolForApproval — needsApprovalFn', () => {
 });
 
 // ---------------------------------------------------------------------------
-// wrapToolForApproval — config: { requireApproval: true } (agent-level wrapping)
+// wrapToolForApproval — config: { requireApproval: true }
 // ---------------------------------------------------------------------------
 
-describe('wrapToolForApproval — config: { requireApproval: true } (agent-level wrapping)', () => {
+describe('wrapToolForApproval — config: { requireApproval: true }', () => {
 	it('always suspends regardless of original tool settings', async () => {
 		const baseTool = makeBuiltTool();
 		const wrapped = wrapToolForApproval(baseTool, { requireApproval: true });

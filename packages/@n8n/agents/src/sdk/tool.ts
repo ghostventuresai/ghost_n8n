@@ -10,6 +10,7 @@ import { isZodSchema, zodToJsonSchema } from '../utils/zod';
 const APPROVAL_SUSPEND_SCHEMA = z.object({
 	type: z.literal('approval'),
 	toolName: z.string(),
+	displayName: z.string().optional(),
 	args: z.unknown(),
 });
 
@@ -26,10 +27,16 @@ export interface ApprovalConfig {
 	needsApprovalFn?: (args: unknown) => Promise<boolean> | boolean;
 }
 
+function getToolApprovalDisplayName(tool: BuiltTool): string | undefined {
+	const metadata = tool.metadata;
+	const displayName = metadata?.displayName ?? metadata?.workflowName;
+	return typeof displayName === 'string' && displayName.length > 0 ? displayName : undefined;
+}
+
 /**
  * Wrap a BuiltTool with an approval gate that suspends before execution and
  * waits for human confirmation. Used by Tool.build() (when .requireApproval()
- * or .needsApprovalFn() is set) and by Agent.build() (for global approval).
+ * or .needsApprovalFn() is set) and per-tool JSON config reconstruction.
  *
  * The wrapped tool has suspendSchema/resumeSchema set, making it an
  * interruptible tool that uses the existing suspend/resume mechanism.
@@ -41,7 +48,9 @@ export function wrapToolForApproval(tool: BuiltTool, config: ApprovalConfig): Bu
 
 	return {
 		...tool,
-		withDefaultApproval: true,
+		approval: {
+			required: config.requireApproval === true,
+		},
 		suspendSchema: APPROVAL_SUSPEND_SCHEMA,
 		resumeSchema: APPROVAL_RESUME_SCHEMA,
 		handler: async (input, ctx) => {
@@ -54,7 +63,13 @@ export function wrapToolForApproval(tool: BuiltTool, config: ApprovalConfig): Bu
 					needs = await config.needsApprovalFn(input);
 				}
 				if (needs) {
-					return await interruptCtx.suspend({ type: 'approval', toolName: tool.name, args: input });
+					const displayName = getToolApprovalDisplayName(tool);
+					return await interruptCtx.suspend({
+						type: 'approval',
+						toolName: tool.name,
+						...(displayName ? { displayName } : {}),
+						args: input,
+					});
 				}
 				return await originalHandler(input, interruptCtx as ToolContext);
 			}
